@@ -137,15 +137,44 @@ export async function lerJson(c: Ctx): Promise<Record<string, unknown> | Respons
 export const MAX_ANEXOS = 5;
 export const MAX_BYTES_ANEXOS = 15 * 1024 * 1024;
 
+const AUDIO_POR_EXTENSAO: Record<string, string> = {
+  m4a: 'audio/mp4',
+  mp4: 'audio/mp4',
+  mp3: 'audio/mpeg',
+  aac: 'audio/aac',
+  ogg: 'audio/ogg',
+  opus: 'audio/ogg',
+  wav: 'audio/wav',
+  webm: 'audio/webm',
+};
+
+// Arquivo de voz com tipo de audio, ou null. Muito cliente HTTP (curl, requests)
+// manda `.m4a` sem tipo ou com tipo generico: ai vale a extensao do nome.
+function comoAudio(arquivo: File): File | null {
+  if (arquivo.size === 0) return null;
+  const tipo = arquivo.type.toLowerCase().split(';')[0]!.trim();
+  if (tipo.startsWith('audio/')) return arquivo;
+  if (!['', 'application/octet-stream', 'text/plain'].includes(tipo)) return null;
+  const ext = /\.([a-z0-9]+)$/i.exec(arquivo.name)?.[1]?.toLowerCase() ?? '';
+  const certo = Object.hasOwn(AUDIO_POR_EXTENSAO, ext) ? AUDIO_POR_EXTENSAO[ext] : undefined;
+  return certo ? new File([arquivo], arquivo.name, { type: certo }) : null;
+}
+
 export interface Entrada {
   campos: Record<string, unknown>;
   arquivos: File[];
+  // Mensagem de voz (campo `voice_message`), so nas rotas que a aceitam.
+  voz?: File;
 }
 
 // Corpo JSON ou multipart/form-data. Em multipart, os campos de texto viram
 // `campos` e os arquivos do campo `attachments` viram `arquivos`. Qualquer
-// outro arquivo e recusado (nao ha outro campo de arquivo na API).
-export async function lerEntrada(c: Ctx): Promise<Entrada | Response> {
+// outro arquivo e recusado, menos o `voice_message` nas rotas de mensagem
+// (`aceitaVoz`): post e comentario nao tem voz.
+export async function lerEntrada(
+  c: Ctx,
+  opcoes: { aceitaVoz?: boolean } = {},
+): Promise<Entrada | Response> {
   const tipo = (c.req.header('content-type') ?? '').toLowerCase();
   if (!tipo.startsWith('multipart/form-data')) {
     const json = await lerJson(c);
@@ -171,12 +200,23 @@ export async function lerEntrada(c: Ctx): Promise<Entrada | Response> {
   }
   const campos: Record<string, unknown> = {};
   const arquivos: File[] = [];
+  let voz: File | undefined;
   let somaAnexos = 0;
   for (const [nome, bruto] of form.entries()) {
     // Os tipos do runtime declaram so string; em multipart chega File tambem.
     const valor = bruto as unknown as File | string;
     if (typeof valor === 'string') {
       if (!(nome in campos)) campos[nome] = valor;
+      continue;
+    }
+    if (nome === 'voice_message' && opcoes.aceitaVoz) {
+      // Uma por mensagem, de audio e com conteudo.
+      const audio = comoAudio(valor);
+      if (voz || !audio) {
+        return c.json({ error: 'invalid_voice_message' }, 400);
+      }
+      voz = audio;
+      somaAnexos += valor.size;
       continue;
     }
     if (nome !== 'attachments') {
@@ -191,5 +231,10 @@ export async function lerEntrada(c: Ctx): Promise<Entrada | Response> {
   if (somaAnexos > MAX_BYTES_ANEXOS) {
     return c.json({ error: 'attachments_too_large', max_bytes: MAX_BYTES_ANEXOS }, 413);
   }
-  return { campos, arquivos };
+  // No LinkedIn a voz e uma mensagem sozinha: texto ou anexo junto e recusado
+  // aqui, em vez de sumir sem aviso.
+  if (voz && (arquivos.length > 0 || campos.text !== undefined)) {
+    return c.json({ error: 'voice_message_alone' }, 400);
+  }
+  return { campos, arquivos, voz };
 }

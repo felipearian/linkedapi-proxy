@@ -352,6 +352,71 @@ export function projetaSeguidor(raw: unknown) {
   };
 }
 
+// Quem viu o perfil. A resposta crua do LinkedIn e um grafo grande: le so os
+// textos do cartao e o link, e o id da pessoa sai do proprio link ou da urn.
+// Visitante anonimo ("Alguem da empresa X") nao tem link de perfil e NAO vira
+// pessoa: sai da lista, nunca com identidade adivinhada.
+function texto(v: unknown): string | null {
+  return pickString(asRecord(v), 'text');
+}
+
+const URN_PERFIL = /urn:li:(?:fsd_profile|fs_miniProfile):([A-Za-z0-9_-]{1,128})/;
+
+export function itensVisitantes(bruto: unknown): unknown[] {
+  // Ora vem `data.data`, ora um nivel a menos.
+  const d = asRecord(asRecord(bruto).data);
+  for (const nivel of [asRecord(d.data), d]) {
+    const v = asRecord(nivel.premiumDashAnalyticsObjectByAnalyticsEntity).elements;
+    if (Array.isArray(v)) return v;
+  }
+  // Formato que nao conhecemos: quem chama responde erro, nunca lista vazia.
+  throw new Error('formato_desconhecido');
+}
+
+// O cartao vem direto no elemento ou ate dois niveis dentro de `content`.
+// null = formato que nao conhecemos (diferente de visitante anonimo).
+export function cartaoVisitante(raw: unknown): Record<string, unknown> | null {
+  const topo = asRecord(raw);
+  const n1 = Object.values(asRecord(topo.content)).map(asRecord);
+  const n2 = n1.flatMap((x) => Object.values(x).map(asRecord));
+  return [topo, ...n1, ...n2].find((x) => texto(x.title) !== null) ?? null;
+}
+
+export function projetaVisitante(v: Record<string, unknown>) {
+  const name = texto(v.title);
+  const link = pickString(v, 'navigationUrl');
+  if (!name || !link) return null;
+  let u: URL;
+  try {
+    u = new URL(link, 'https://www.linkedin.com');
+  } catch {
+    return null;
+  }
+  if (!/^(www\.)?linkedin\.com$/.test(u.hostname)) return null;
+  const slug = /^\/in\/([^/]+)\/?$/.exec(u.pathname)?.[1];
+  if (!slug) return null;
+  let urn = u.search;
+  let publico = slug;
+  try {
+    urn = decodeURIComponent(urn);
+    publico = decodeURIComponent(slug);
+  } catch {
+    // Codificacao invalida: segue com o texto como veio.
+  }
+  // O link as vezes traz o id interno no lugar do nome publico.
+  const idInterno = /^ACo[A-Za-z0-9_-]{10,}$/.test(publico);
+  return {
+    // Nem todo link traz o id interno; o publico tambem abre o perfil.
+    provider_id: URN_PERFIL.exec(urn)?.[1] ?? (idInterno ? publico : null),
+    public_identifier: idInterno ? null : publico,
+    name,
+    headline: texto(v.subtitle),
+    profile_url: `https://www.linkedin.com/in/${slug}`,
+    viewed: texto(v.caption),
+    network_distance: texto(v.label),
+  };
+}
+
 export function projetaConvite(raw: unknown, recebido: boolean) {
   const i = asRecord(raw);
   const base = {

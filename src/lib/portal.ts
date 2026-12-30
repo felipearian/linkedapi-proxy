@@ -9,6 +9,7 @@ import { hashApiKey } from './hash';
 import { randomHex32 } from './random';
 import { createHostedAuthLink } from './unipile';
 import { aplicarDominioProprio } from './dominio';
+import { recursosDesligados } from './recursos';
 import { emailConfigured, sendEmail } from './email';
 import { effectiveLimits } from './limits';
 import { assinaturaValendo } from './billing';
@@ -33,13 +34,6 @@ export const LOGIN_LINK_TTL_MS = 30 * 60 * 1000;
 // Mesmo TTL do fluxo do operador (Marco 4): o link e para ser usado na hora.
 const CONNECT_LINK_TTL_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_PORTAL_URL = 'https://www.pluginapi.com.br/painel';
-
-// D7: sem Recruiter/Sales Navigator/caixas de organizacao.
-const DISABLED_FEATURES = [
-  'linkedin_recruiter',
-  'linkedin_sales_navigator',
-  'linkedin_organizations_mailboxes',
-];
 
 export interface PortalSession {
   tenantId: string;
@@ -441,7 +435,7 @@ export async function createConnectLink(
     name: token,
     notify_url: `${base}/hooks/connect`,
     single_use: true,
-    disabled_features: DISABLED_FEATURES,
+    disabled_features: recursosDesligados(tenantId, env.SALES_NAVIGATOR_TENANTS),
   };
   if (purpose === 'create') {
     body.providers = ['LINKEDIN'];

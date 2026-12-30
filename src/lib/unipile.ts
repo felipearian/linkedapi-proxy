@@ -56,12 +56,14 @@ export function sendMessage(
   text: string,
   accountId: string,
   attachments: File[] = [],
+  voz?: File,
 ): Promise<Response> {
   const form = new FormData();
-  // Texto vazio so acontece quando a mensagem e so anexo.
+  // Texto vazio so acontece quando a mensagem e so anexo ou so voz.
   if (text.length > 0) form.set('text', text);
   form.set('account_id', accountId);
   for (const arquivo of attachments) form.append('attachments', arquivo, arquivo.name);
+  if (voz) form.set('voice_message', voz, voz.name);
   // Nao setar content-type: o FormData define multipart + boundary sozinho.
   return unipileFetch(env, `/chats/${encodeURIComponent(chatId)}/messages`, {
     method: 'POST',
@@ -125,6 +127,33 @@ export function createHostedAuthLink(
 export function getAccount(env: Env, accountId: string): Promise<Response> {
   return unipileFetch(env, `/accounts/${encodeURIComponent(accountId)}`, {
     method: 'GET',
+  });
+}
+
+// Quem viu o perfil da conta conectada.
+//   POST /api/v1/linkedin  (rota crua da origem)
+// EXCECAO UNICA a regra de nao usar a rota crua (F2.51): a API v1 da origem nao
+// tem rota propria para isto, e a doc dela manda usar este pedido. Ele e FIXO:
+// metodo e URL sao constantes daqui e so a posicao da pagina varia (inteiro
+// conferido na rota). Nada do cliente vira URL, metodo ou corpo. O `queryId` e
+// do LinkedIn e pode mudar sem aviso; quando mudar, a rota responde 502.
+const QUERY_VISITANTES =
+  'voyagerPremiumDashAnalyticsObject.c31102e906e7098910f44e0cecaa5b5c';
+
+export function getProfileViewers(
+  env: Env,
+  accountId: string,
+  inicio: number,
+): Promise<Response> {
+  const url =
+    'https://www.linkedin.com/voyager/api/graphql?variables=' +
+    `(start:${Math.trunc(inicio)},query:(),analyticsEntityUrn:(activityUrn:urn%3Ali%3Adummy%3A-1),surfaceType:WVMP)` +
+    `&queryId=${QUERY_VISITANTES}`;
+  return unipileJson(env, 'POST', '/linkedin', {
+    account_id: accountId,
+    method: 'GET',
+    request_url: url,
+    encoding: false,
   });
 }
 

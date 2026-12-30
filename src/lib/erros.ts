@@ -40,7 +40,15 @@ export async function motivoDaOrigem(res: Response): Promise<string | null> {
 export interface OpcoesErro {
   naoEncontrado?: readonly number[];
   motivosNaoEncontrado?: readonly string[];
+  // Codigo nosso para o 403 de falta de permissao no LinkedIn (ex.: nao
+  // administra a pagina). Outro 403 (conta restrita, 2FA pendente...) segue
+  // como upstream_error com o `reason`, para ninguem ler o motivo errado.
+  semPermissao?: string;
+  // O pedido e montado inteiro aqui: 400 da origem nao e culpa do cliente.
+  pedidoFixo?: boolean;
 }
+
+const MOTIVOS_SEM_PERMISSAO = new Set(['insufficient_permissions', 'resource_access_restricted']);
 
 export async function erroDaOrigem(
   c: Ctx,
@@ -52,10 +60,17 @@ export async function erroDaOrigem(
     return c.json({ error: 'not_found' }, 404);
   }
   const reason = await motivoDaOrigem(res);
+  if (
+    res.status === 403 &&
+    opcoes.semPermissao &&
+    (!reason || MOTIVOS_SEM_PERMISSAO.has(reason))
+  ) {
+    return c.json({ error: opcoes.semPermissao }, 403);
+  }
   if (reason && opcoes.motivosNaoEncontrado?.includes(reason)) {
     return c.json({ error: 'not_found' }, 404);
   }
-  if (res.status === 400) {
+  if (res.status === 400 && !opcoes.pedidoFixo) {
     return c.json(reason ? { error: 'invalid_request', reason } : { error: 'invalid_request' }, 400);
   }
   return c.json(

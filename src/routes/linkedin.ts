@@ -2,9 +2,10 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { Env, RateLimitAction, Variables } from '../types';
 import { rateLimit, recordUsage, persistUsage, tetoDeTentativas } from '../middleware/rateLimit';
-import { unipileForm, unipileGet, unipileJson } from '../lib/unipile';
+import { getProfileViewers, unipileForm, unipileGet, unipileJson } from '../lib/unipile';
 import type { Consulta } from '../lib/unipile';
 import { abreCursor, selaCursor } from '../lib/cursor';
+import { hashApiKey } from '../lib/hash';
 import { erroDaOrigem } from '../lib/erros';
 import type { OpcoesErro } from '../lib/erros';
 import { asRecord, pickString } from '../lib/sanitize';
@@ -20,6 +21,8 @@ import {
 import {
   cursorDaOrigem,
   itens,
+  cartaoVisitante,
+  itensVisitantes,
   projetaChat,
   projetaComentario,
   projetaConexao,
@@ -36,6 +39,7 @@ import {
   projetaResultadoBusca,
   projetaSaldoInmail,
   projetaSeguidor,
+  projetaVisitante,
 } from '../lib/projecoes';
 
 // Endpoints de LinkedIn alem dos 3 da V1 (F2.41). Montado DENTRO de /v1, atras
@@ -368,12 +372,34 @@ linkedin.get('/companies/:identifier', rateLimit('company_views'), async (c) => 
 
 linkedin.get('/companies/:identifier/posts', rateLimit('content_reads'), listaDeConteudo('posts', true));
 
+// GET /v1/companies/{identifier}/followers: quem segue a pagina. So id
+// numerico: a origem recebe pessoa OU empresa no mesmo parametro, e um id de
+// pessoa aqui listaria seguidores de perfil alheio. O LinkedIn so mostra para
+// quem administra a pagina.
+linkedin.get('/companies/:identifier/followers', rateLimit('network_reads'), async (c) => {
+  const id = c.req.param('identifier');
+  if (!id || !/^\d{1,20}$/.test(id)) return c.json({ error: 'invalid_identifier' }, 400);
+  const escopo = `company_followers:${id}`;
+  const pag = await paginacao(c, escopo, 50);
+  if (pag instanceof Response) return pag;
+  const res = await unipileGet(c.env, '/users/followers', {
+    account_id: conta(c),
+    user_id: id,
+    ...pag,
+  });
+  if (!res.ok) {
+    return erroDaOrigem(c, res, { ...PERFIL_NAO_ENCONTRADO, semPermissao: 'page_admin_required' });
+  }
+  await registra(c, 'network_reads');
+  const bruto = await jsonDaOrigem(res);
+  return lista(c, escopo, bruto, itens(bruto).map(projetaSeguidor));
+});
+
 // ================================================================ busca
 
 // Filtros aceitos por categoria (WHITELIST, revisao F2.41): so o que a busca
-// classica documenta. Conta e API nunca vem do cliente (a API do LinkedIn e
-// sempre a classica: Sales Navigator e Recruiter ficam desligados na
-// conexao). Filtro desconhecido e 400, para o integrador saber que ele nao
+// classica documenta. Conta e API nunca vem do cliente (com filtros, a API do
+// LinkedIn e sempre a classica; Sales Navigator entra so por `url`, F2.51). Filtro desconhecido e 400, para o integrador saber que ele nao
 // teve efeito.
 const FILTROS_BUSCA: Record<string, ReadonlySet<string>> = {
   people: new Set([
@@ -408,20 +434,27 @@ const CAMINHOS_BUSCA = new Set([
   '/search/results/people/',
   '/search/results/companies/',
   '/search/results/content/',
+  // Sales Navigator (F2.51): so por URL, e so funciona na conta que assina e
+  // conectou com o recurso liberado. Nas demais a origem recusa.
+  '/sales/search/people/',
 ]);
+// Lista salva de leads: /sales/lists/people/{id}
+const LISTA_SALES = /^\/sales\/lists\/people\/\d{1,20}\/$/;
 
 function urlDeBusca(v: unknown): string | null {
-  if (typeof v !== 'string' || v.length > 2048) return null;
+  if (typeof v !== 'string' || v.length > 8192) return null;
   try {
     const u = new URL(v);
     const caminho = u.pathname.endsWith('/') ? u.pathname : `${u.pathname}/`;
     if (
+      // O Sales Navigator escreve os filtros por extenso na URL.
+      (v.length > 2048 && !caminho.startsWith('/sales/')) ||
       u.protocol !== 'https:' ||
       (u.hostname !== 'www.linkedin.com' && u.hostname !== 'linkedin.com') ||
       u.username ||
       u.password ||
       u.port ||
-      !CAMINHOS_BUSCA.has(caminho)
+      !(CAMINHOS_BUSCA.has(caminho) || LISTA_SALES.test(caminho))
     ) {
       return null;
     }
@@ -566,6 +599,46 @@ linkedin.get('/followers', rateLimit('network_reads'), async (c) => {
   return lista(c, 'followers', bruto, itens(bruto).map(projetaSeguidor));
 });
 
+// GET /v1/profile-viewers: quem viu o perfil da conta conectada. Sem Premium
+// o LinkedIn devolve so parte da lista. A pagina e a posicao na lista, dentro
+// do cursor lacrado.
+linkedin.get('/profile-viewers', rateLimit('network_reads'), async (c) => {
+  const pag = await paginacao(c, 'profile_viewers', 50);
+  if (pag instanceof Response) return pag;
+  // Cursor: `posicao|primeiro visitante da pagina anterior`. Se o LinkedIn
+  // ignorar a posicao e repetir a pagina, a lista termina aqui, em vez de
+  // prender em laco quem segue o cursor ate null.
+  const [posicao = '0', anterior] = (pag.cursor ?? '0').split('|');
+  const inicio = Number(posicao);
+  if (!Number.isSafeInteger(inicio) || inicio < 0) return c.json({ error: 'invalid_cursor' }, 400);
+
+  const res = await getProfileViewers(c.env, conta(c), inicio);
+  if (!res.ok) return erroDaOrigem(c, res, { naoEncontrado: [], pedidoFixo: true });
+  // O LinkedIn foi consultado: conta mesmo que o formato tenha mudado.
+  await registra(c, 'network_reads');
+  let cartoes: (Record<string, unknown> | null)[];
+  try {
+    cartoes = itensVisitantes(await jsonDaOrigem(res)).map(cartaoVisitante);
+    if (cartoes.length > 0 && cartoes.every((v) => v === null)) throw new Error('formato_desconhecido');
+  } catch {
+    console.warn('profile_viewers: formato desconhecido');
+    return c.json({ error: 'upstream_error', upstream_status: res.status }, 502);
+  }
+  // O tamanho da pagina e do LinkedIn; `limit` so corta, e a proxima pagina
+  // comeca onde o corte parou, sem pular ninguem.
+  const marca = (await hashApiKey(JSON.stringify(cartoes[0] ?? null))).slice(0, 16);
+  if (anterior === marca) return c.json({ ok: true, data: { items: [], cursor: null } });
+  const pagina = cartoes.slice(0, pag.limit === undefined ? 50 : Number(pag.limit));
+  const items = pagina.map((v) => v && projetaVisitante(v)).filter((v) => v !== null);
+  const cursor = await selaCursor(
+    c.env.UNIPILE_MASTER_TOKEN,
+    conta(c),
+    'profile_viewers',
+    pagina.length > 0 ? `${inicio + pagina.length}|${marca}` : null,
+  );
+  return c.json({ ok: true, data: { items, cursor } });
+});
+
 // GET /v1/invitations/sent e /received: convites pendentes.
 function listaDeConvites(recebidos: boolean) {
   return async (c: Ctx) => {
@@ -637,16 +710,16 @@ const MAX_TEXTO_MENSAGEM = 8000;
 // POST /v1/chats: abre conversa nova com uma pessoa (ou InMail, ou com uma
 // pagina de empresa via `topic`). Conta na cota de mensagens.
 linkedin.post('/chats', rateLimit('messages'), async (c) => {
-  const entrada = await lerEntrada(c);
+  const entrada = await lerEntrada(c, { aceitaVoz: true });
   if (entrada instanceof Response) return entrada;
-  const { campos, arquivos } = entrada;
+  const { campos, arquivos, voz } = entrada;
 
   if (!idValido(campos.provider_id)) return c.json({ error: 'missing_provider_id' }, 400);
   const temTexto = campos.text !== undefined;
   if (temTexto && !textoValido(campos.text, MAX_TEXTO_MENSAGEM)) {
     return c.json({ error: 'invalid_text' }, 400);
   }
-  if (!temTexto && arquivos.length === 0) return c.json({ error: 'missing_text' }, 400);
+  if (!temTexto && arquivos.length === 0 && !voz) return c.json({ error: 'missing_text' }, 400);
   const inmail = lerBooleano(campos.inmail);
   if (inmail === null) return c.json({ error: 'invalid_inmail' }, 400);
   if (campos.subject !== undefined && !textoValido(campos.subject, 200)) {
@@ -671,6 +744,8 @@ linkedin.post('/chats', rateLimit('messages'), async (c) => {
     form.set('linkedin[invitation_id]', campos.invitation_id);
   }
   for (const arquivo of arquivos) form.append('attachments', arquivo, arquivo.name);
+
+  if (voz) form.set('voice_message', voz, voz.name);
 
   const res = await unipileForm(c.env, '/chats', form);
   if (!res.ok) return erroDaOrigem(c, res, PERFIL_NAO_ENCONTRADO);

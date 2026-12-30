@@ -199,9 +199,9 @@ async function enviarMensagem(
 ) {
   const tenant = c.get('tenant');
 
-  const entrada = await lerEntrada(c);
+  const entrada = await lerEntrada(c, { aceitaVoz: true });
   if (entrada instanceof Response) return entrada;
-  const { campos, arquivos } = entrada;
+  const { campos, arquivos, voz } = entrada;
 
   const chat_id = chatIdDaRota ?? campos.chat_id;
   if (typeof chat_id !== 'string' || chat_id.length === 0) {
@@ -213,8 +213,8 @@ async function enviarMensagem(
     return c.json({ error: 'invalid_chat_id' }, 400);
   }
   const text = campos.text;
-  if (text === undefined && arquivos.length > 0) {
-    // So anexo: vale sem texto.
+  if (text === undefined && (arquivos.length > 0 || voz)) {
+    // So anexo ou so voz: vale sem texto.
   } else if (typeof text !== 'string' || text.length === 0) {
     return c.json({ error: 'missing_text' }, 400);
   } else if (text.length > MAX_TEXTO_MENSAGEM) {
@@ -223,8 +223,8 @@ async function enviarMensagem(
 
   // Um account_id no corpo e ignorado de proposito (regra de isolamento).
   const res =
-    arquivos.length > 0
-      ? await sendMessage(c.env, chat_id, typeof text === 'string' ? text : '', tenant.unipileAccountId, arquivos)
+    arquivos.length > 0 || voz
+      ? await sendMessage(c.env, chat_id, typeof text === 'string' ? text : '', tenant.unipileAccountId, arquivos, voz)
       : await sendMessage(c.env, chat_id, text as string, tenant.unipileAccountId);
 
   if (!res.ok) {

@@ -18,6 +18,7 @@
 import { randomBytes } from 'node:crypto';
 import { hashApiKey } from '../src/lib/hash.ts';
 import { aplicarDominioProprio } from '../src/lib/dominio.ts';
+import { recursosDesligados } from '../src/lib/recursos.ts';
 import { loadEnv, loadEnvOptional, fail } from './env.ts';
 
 // Validade do link e do token. Curta de proposito: o link e para ser usado na
@@ -180,6 +181,12 @@ async function generateLink(
 
   await insertConnectToken(tenant.id, tokenHash, purpose, expiresAtIso);
 
+  // A variavel precisa existir AQUI (ambiente ou .dev.vars) e no Worker.
+  const desligados = recursosDesligados(tenant.id, loadEnvOptional('SALES_NAVIGATOR_TENANTS'));
+  console.log(
+    `Sales Navigator neste link: ${desligados.includes('linkedin_sales_navigator') ? 'desligado' : 'liberado'}`,
+  );
+
   const body: Record<string, unknown> = {
     type: purpose === 'create' ? 'create' : 'reconnect',
     api_url: `https://${dsn}`,
@@ -190,11 +197,8 @@ async function generateLink(
     single_use: true,
     // D7: sem Recruiter/Sales Navigator/caixas de organizacao. Menos suporte,
     // menos problema de sessao.
-    disabled_features: [
-      'linkedin_recruiter',
-      'linkedin_sales_navigator',
-      'linkedin_organizations_mailboxes',
-    ],
+    // Excecao por tenant: SALES_NAVIGATOR_TENANTS (F2.51).
+    disabled_features: desligados,
   };
   if (purpose === 'create') {
     body.providers = ['LINKEDIN'];

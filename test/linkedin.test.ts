@@ -53,6 +53,7 @@ vi.mock('../src/lib/supabase', () => ({
 import app from '../src/index';
 import { supabaseRpc } from '../src/lib/supabase';
 import { DAILY_LIMITS } from '../src/lib/limits';
+import { recursosDesligados } from '../src/lib/recursos';
 import { memoryKV } from './helpers';
 import { accountIdPublico } from '../src/lib/contas';
 
@@ -168,6 +169,25 @@ const PERFIL = {
   campo_novo_da_origem: 'nao pode sair',
 };
 
+// Formato da rota crua: grafo do LinkedIn, com chaves de infra no meio.
+function visitantes(elements: unknown[] = VISITAS) {
+  return { status: 200, account_id: ACCT_A, data: { data: { premiumDashAnalyticsObjectByAnalyticsEntity: { elements } } } };
+}
+const VISITAS = [
+  {
+    account_id: ACCT_A,
+    navigationUrl: 'https://www.linkedin.com/in/bia-souza?miniProfileUrn=urn%3Ali%3Afs_miniProfile%3AACoBia',
+    title: { text: 'Bia Souza', account_id: ACCT_A },
+    subtitle: { text: 'CTO na ACME' },
+    caption: { text: 'Viewed 2d ago' },
+    label: { text: '2nd' },
+    segredo: `https://${DSN}/x`,
+  },
+  { navigationUrl: 'https://www.linkedin.com/search/results/people/?company=1', title: { text: 'Alguem da ACME' } },
+  { content: { analyticsEntityLockup: { navigationUrl: 'https://www.linkedin.com/in/caio/', title: { text: 'Caio' } } } },
+  { content: { x: { lockup: { navigationUrl: 'https://www.linkedin.com/in/ACoAAD5555555555', title: { text: 'Duda' } } } } },
+];
+
 function rotasPadrao(): Record<string, Rota> {
   return {
     'GET /users/me': () =>
@@ -230,6 +250,7 @@ function rotasPadrao(): Record<string, Rota> {
       }),
     'GET /users/followers': () =>
       json({ object: 'UserFollowersList', items: [{ object: 'UserFollower', id: 'ACoSeg', name: 'S' }], cursor: null }),
+    'POST /linkedin': () => json(visitantes()),
     'GET /users/invite/sent': () =>
       json({ object: 'InvitationList', items: [{ object: 'InvitationSent', id: 'inv1', invited_user: 'X' }], cursor: null }),
     'GET /users/invite/received': () =>
@@ -374,6 +395,8 @@ const LEITURAS: CasoLeitura[] = [
   { nome: 'posts da empresa', path: '/v1/companies/123/posts', origem: 'GET /users/123/posts', contaNaQuery: true, acao: 'content_reads' },
   { nome: 'parametros de busca', path: '/v1/search/parameters?type=LOCATION&keywords=Sao%20Paulo', origem: 'GET /linkedin/search/parameters', contaNaQuery: true, acao: 'network_reads' },
   { nome: 'conexoes', path: '/v1/relations?filter=ana', origem: 'GET /users/relations', contaNaQuery: true, acao: 'network_reads' },
+  { nome: 'seguidores da pagina', path: '/v1/companies/123/followers', origem: 'GET /users/followers', contaNaQuery: true, acao: 'network_reads' },
+  { nome: 'quem viu o perfil', path: '/v1/profile-viewers', origem: 'POST /linkedin', contaNaQuery: false, acao: 'network_reads' },
   { nome: 'seguidores', path: '/v1/followers', origem: 'GET /users/followers', contaNaQuery: true, acao: 'network_reads' },
   { nome: 'convites enviados', path: '/v1/invitations/sent', origem: 'GET /users/invite/sent', contaNaQuery: true, acao: 'network_reads' },
   { nome: 'convites recebidos', path: '/v1/invitations/received', origem: 'GET /users/invite/received', contaNaQuery: true, acao: 'network_reads' },
@@ -813,13 +836,13 @@ describe('POST /v1/search', () => {
     expect(ultima().json).toEqual({ cursor: b64({ account_id: ACCT_A, limit: 3, params: {} }) });
   });
 
-  it('busca por URL do LinkedIn; URL de outro lugar ou do Sales Navigator e recusada', async () => {
+  it('busca por URL do LinkedIn; URL de outro lugar e recusada', async () => {
     const ok = await chamar('POST', '/v1/search', {
       body: { url: 'https://www.linkedin.com/search/results/people/?keywords=sdr' },
     });
     expect(ok.status).toBe(200);
     expect(ultima().json).toEqual({ url: 'https://www.linkedin.com/search/results/people/?keywords=sdr' });
-    for (const url of ['https://evil.com/search/results/x', 'https://www.linkedin.com/sales/search/people', 'http://www.linkedin.com/search/results/x']) {
+    for (const url of ['https://evil.com/search/results/x', 'https://www.linkedin.com/talent/search', 'http://www.linkedin.com/sales/search/people', 'http://www.linkedin.com/search/results/x']) {
       const r = await chamar('POST', '/v1/search', { body: { url } });
       expect(r.status).toBe(400);
     }
@@ -1131,5 +1154,206 @@ describe('download_path com conta escolhida (F2.42)', () => {
     expect(semEscolha.attachments[0]?.download_path).toBe('/v1/messages/msgA/attachments/att1');
     const comEscolha = projetaMensagem(mensagem('msgA', ACCT_A, 'chatA'), 'acc_abc123');
     expect(comEscolha.attachments[0]?.download_path).toBe('/v1/messages/msgA/attachments/att1?account_id=acc_abc123');
+  });
+});
+
+// ============================================================ F2.51
+
+describe('seguidores da pagina (F2.51)', () => {
+  it('pede pela empresa com a conta do tenant; o cursor e daquela pagina', async () => {
+    rotas['GET /users/followers'] = () =>
+      json({ items: [{ id: 'ACoSeg', name: 'S', account_id: ACCT_A }], cursor: b64({ start: 50 }) });
+    const res = await chamar('GET', '/v1/companies/123/followers?limit=50');
+    const body = (await res.json()) as { data: { items: unknown[]; cursor: string } };
+    expect(body.data.items).toEqual([
+      { provider_id: 'ACoSeg', name: 'S', headline: null, profile_url: null, profile_picture_url: null },
+    ]);
+    expect(ultima().query.get('user_id')).toBe('123');
+    expect(ultima().query.get('account_id')).toBe(ACCT_A);
+    expect((await chamar('GET', `/v1/companies/123/followers?cursor=${body.data.cursor}`)).status).toBe(200);
+    const n = chamadas.length;
+    for (const [path, key] of [
+      ['/v1/companies/999/followers', KEY_A],
+      ['/v1/followers', KEY_A],
+      ['/v1/companies/123/followers', KEY_B],
+    ] as const) {
+      expect((await chamar('GET', `${path}?cursor=${body.data.cursor}`, { key })).status).toBe(400);
+    }
+    expect(chamadas.length).toBe(n);
+  });
+
+  it('so id numerico e limite ate 50; invalido nao chega a origem', async () => {
+    for (const p of ['ACoPessoa/followers', '..%2Fme/followers', '12a/followers', '123/followers?limit=51']) {
+      expect((await chamar('GET', `/v1/companies/${p}`)).status).toBe(400);
+    }
+    expect(chamadas).toHaveLength(0);
+  });
+
+  it('quem nao administra a pagina recebe 403, sem detalhe da origem e sem cota', async () => {
+    rotas['GET /users/followers'] = () => erro(403, 'insufficient_permissions');
+    const res = await chamar('GET', '/v1/companies/123/followers');
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'page_admin_required' });
+    const dia = new Date().toISOString().slice(0, 10);
+    expect(await env.RATE_LIMIT.get(`rl:tA:network_reads:${dia}`)).toBeNull();
+  });
+});
+
+describe('403 que nao e falta de permissao (F2.51)', () => {
+  it('conta restrita aparece com o motivo real', async () => {
+    rotas['GET /users/followers'] = () => erro(403, 'account_restricted');
+    const res = await chamar('GET', '/v1/companies/123/followers');
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ error: 'upstream_error', reason: 'account_restricted' });
+  });
+});
+
+describe('quem viu o perfil (F2.51)', () => {
+  it('pedido fixo: nada do cliente muda a URL, o metodo ou a conta', async () => {
+    const res = await chamar('GET', '/v1/profile-viewers?request_url=https://evil.example&method=POST&start=9');
+    expect(res.status).toBe(200);
+    const corpo = ultima().json!;
+    expect(Object.keys(corpo).sort()).toEqual(['account_id', 'encoding', 'method', 'request_url']);
+    expect(corpo.account_id).toBe(ACCT_A);
+    expect(corpo.method).toBe('GET');
+    expect(corpo.request_url).toMatch(/^https:\/\/www\.linkedin\.com\/voyager\/api\/graphql\?variables=\(start:0,/);
+  });
+
+  it('so os campos previstos, e visitante anonimo nao vira pessoa', async () => {
+    const res = await chamar('GET', '/v1/profile-viewers');
+    const { data } = (await res.json()) as { data: { items: unknown[] } };
+    expect(data.items).toEqual([
+      { provider_id: 'ACoBia', public_identifier: 'bia-souza', name: 'Bia Souza', headline: 'CTO na ACME', profile_url: 'https://www.linkedin.com/in/bia-souza', viewed: 'Viewed 2d ago', network_distance: '2nd' },
+      { provider_id: null, public_identifier: 'caio', name: 'Caio', headline: null, profile_url: 'https://www.linkedin.com/in/caio', viewed: null, network_distance: null },
+      { provider_id: 'ACoAAD5555555555', public_identifier: null, name: 'Duda', headline: null, profile_url: 'https://www.linkedin.com/in/ACoAAD5555555555', viewed: null, network_distance: null },
+    ]);
+  });
+
+  it('pagina pelo cursor lacrado, sem pular quem o limite cortou', async () => {
+    const res = await chamar('GET', '/v1/profile-viewers?limit=2');
+    const { data } = (await res.json()) as { data: { cursor: string } };
+    rotas['POST /linkedin'] = () => json(visitantes([]));
+    const fim = await chamar('GET', `/v1/profile-viewers?cursor=${data.cursor}`);
+    expect(String(ultima().json!.request_url)).toContain('(start:2,');
+    expect(((await fim.json()) as { data: unknown }).data).toEqual({ items: [], cursor: null });
+    expect((await chamar('GET', `/v1/profile-viewers?cursor=${data.cursor}`, { key: KEY_B })).status).toBe(400);
+  });
+
+  it('LinkedIn que repete a mesma pagina encerra a lista, sem laco', async () => {
+    const { data } = (await (await chamar('GET', '/v1/profile-viewers')).json()) as { data: { cursor: string } };
+    const res = await chamar('GET', `/v1/profile-viewers?cursor=${data.cursor}`);
+    expect(((await res.json()) as { data: unknown }).data).toEqual({ items: [], cursor: null });
+  });
+
+  it('formato desconhecido ou pedido recusado vira 502, nunca lista vazia nem erro do cliente', async () => {
+    for (const r of [
+      () => json({ data: { errors: [{ message: DSN }] } }),
+      () => json(visitantes([{ outro: { titulo: 'x' } }])),
+      () => erro(400, 'malformed_request'),
+    ]) {
+      rotas['POST /linkedin'] = r;
+      const res = await chamar('GET', '/v1/profile-viewers');
+      expect(res.status).toBe(502);
+      semVazamento(await res.text());
+    }
+  });
+});
+
+describe('mensagem de voz (F2.51)', () => {
+  const audio = (tipo = 'audio/mp4', bytes = 3) => new File([new Uint8Array(bytes)], 'voz.m4a', { type: tipo });
+  function form(campos: Record<string, string>, ...vozes: File[]) {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(campos)) f.set(k, v);
+    for (const v of vozes) f.append('voice_message', v);
+    return f;
+  }
+
+  it('sai sozinha, sem texto, nas tres rotas, com a conta do tenant', async () => {
+    for (const [path, campos] of [
+      ['/v1/chats', { provider_id: 'ACoPessoa' }],
+      ['/v1/messages', { chat_id: 'chatA' }],
+      ['/v1/chats/chatA/messages', {}],
+    ] as const) {
+      const res = await chamar('POST', path, { form: form(campos, audio()) });
+      expect(res.status).toBe(200);
+      const f = ultima().form!;
+      expect((f.get('voice_message') as unknown as File).name).toBe('voz.m4a');
+      expect(f.get('account_id')).toBe(ACCT_A);
+      expect(f.get('text')).toBeNull();
+      expect(f.get('attachments')).toBeNull();
+    }
+    const dia = new Date().toISOString().slice(0, 10);
+    expect(await env.RATE_LIMIT.get(`rl:tA:messages:${dia}`)).toBe('3');
+  });
+
+  it('tipo generico (curl, requests) vale pela extensao e sai como audio', async () => {
+    for (const tipo of ['application/octet-stream', 'text/plain', '']) {
+      const res = await chamar('POST', '/v1/chats', { form: form({ provider_id: 'ACoPessoa' }, audio(tipo)) });
+      expect(res.status).toBe(200);
+      const v = ultima().form!.get('voice_message') as unknown as File;
+      expect([v.type, v.name, v.size]).toEqual(['audio/mp4', 'voz.m4a', 3]);
+    }
+    const exe = new File([new Uint8Array(3)], 'voz.exe', { type: 'application/octet-stream' });
+    expect((await chamar('POST', '/v1/chats', { form: form({ provider_id: 'ACoPessoa' }, exe) })).status).toBe(400);
+  });
+
+  it('recusa vazio, repetido, que nao e audio ou junto de texto, antes da origem', async () => {
+    const p = { provider_id: 'ACoPessoa' };
+    for (const [f, error] of [
+      [form(p, audio('audio/mp4', 0)), 'invalid_voice_message'],
+      [form(p, audio(), audio()), 'invalid_voice_message'],
+      [form(p, audio('text/html')), 'invalid_voice_message'],
+      [form({ ...p, text: 'oi' }, audio()), 'voice_message_alone'],
+    ] as const) {
+      const res = await chamar('POST', '/v1/chats', { form: f });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error });
+    }
+    const grande = await chamar('POST', '/v1/chats', { form: form(p, audio('audio/mp4', 15 * 1024 * 1024 + 1)) });
+    expect(grande.status).toBe(413);
+    expect(chamadas).toHaveLength(0);
+  });
+
+  it('post e comentario seguem sem aceitar voz', async () => {
+    for (const path of ['/v1/posts', '/v1/posts/urn:li:activity:1/comments']) {
+      const res = await chamar('POST', path, { form: form({ text: 'oi' }, audio()) });
+      expect(await res.json()).toEqual({ error: 'invalid_attachment_field' });
+    }
+    expect(chamadas).toHaveLength(0);
+  });
+});
+
+describe('Sales Navigator (F2.51)', () => {
+  it('aceita busca e lista salva por URL, com a conta do tenant', async () => {
+    for (const url of [
+      'https://www.linkedin.com/sales/search/people?query=(keywords%3Asdr)',
+      'https://www.linkedin.com/sales/lists/people/7123456789?sortCriteria=CREATED_TIME',
+    ]) {
+      expect((await chamar('POST', '/v1/search', { body: { url, api: 'recruiter' } })).status).toBe(200);
+      expect(ultima().json).toEqual({ url });
+      expect(ultima().query.get('account_id')).toBe(ACCT_A);
+    }
+  });
+
+  it('URL longa vale so no Sales Navigator', async () => {
+    const q = 'x'.repeat(5000);
+    const pedir = (p: string) => chamar('POST', '/v1/search', { body: { url: `https://www.linkedin.com/${p}${q}` } });
+    expect((await pedir('sales/search/people?query=')).status).toBe(200);
+    expect((await pedir('search/results/people/?keywords=')).status).toBe(400);
+  });
+
+  it('recusa outras paginas do Sales Navigator', async () => {
+    for (const p of ['sales/home', 'sales/lead/ACw', 'sales/lists/people', 'sales/lists/people/1/x', 'sales/lists/company/1', 'talent/search']) {
+      expect((await chamar('POST', '/v1/search', { body: { url: `https://www.linkedin.com/${p}` } })).status).toBe(400);
+    }
+    expect(chamadas).toHaveLength(0);
+  });
+
+  it('na conexao, so o tenant liberado conecta com Sales Navigator', () => {
+    const sales = 'linkedin_sales_navigator';
+    expect(recursosDesligados('tA')).toContain(sales);
+    expect(recursosDesligados('tA', 'tB, tC')).toContain(sales);
+    expect(recursosDesligados('tB', 'tB, tC')).not.toContain(sales);
+    expect(recursosDesligados('tB', 'tB')).toContain('linkedin_recruiter');
   });
 });

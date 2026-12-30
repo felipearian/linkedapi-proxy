@@ -65,6 +65,10 @@ export interface Env {
   // Painel do cliente (F2.20). URL https da pagina do painel na landing: o
   // link dos e-mails e o redirect do wizard de conexao apontam para ela.
   PORTAL_URL?: string;
+  // Ids dos tenants (separados por virgula) que conectam com Sales Navigator
+  // (F2.51). Vale na proxima conexao ou reconexao da conta. Criar com
+  // `wrangler secret put`: var criada so no painel some no proximo deploy.
+  SALES_NAVIGATOR_TENANTS?: string;
   // Dominio proprio da tela de conexao (F2.30). So o HOST, sem esquema nem
   // barra (ex.: auth.suamarca.com.br). Com ele, o link do wizard sai no NOSSO
   // dominio e o cliente nunca ve a origem. Exige o CNAME para

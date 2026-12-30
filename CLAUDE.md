@@ -57,7 +57,9 @@ Segredos locais ficam em `.dev.vars` (copie de `.dev.vars.example`).
   (perfis, empresas, busca, rede, convites, conversas, mensagens, posts),
   curado em `src/routes/linkedin.ts`; fora: outros canais, Recruiter, Sales
   Navigator e Vagas (desligados na conexao) e a rota "crua" da origem (passaria
-  por fora do rate limit e da whitelist). Nao espelhar a origem 1:1.
+  por fora do rate limit e da whitelist). Excecoes (F2.51): Sales
+  Navigator por `url` na busca, para tenant liberado, e o pedido fixo de
+  `GET /v1/profile-viewers`. Nao espelhar a origem 1:1.
 - Recurso por id (conversa, mensagem) tem POSSE conferida no servidor: a
   origem devolve recurso de outra conta quando se pede por id (F2.41).
 - Toda lista nova usa o cursor lacrado (`selaCursor`/`abreCursor`); toda

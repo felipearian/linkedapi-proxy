@@ -1,6 +1,6 @@
 import type { Env } from '../types';
 import { supabaseSelect, supabaseDelete, supabaseUpdate } from './supabase';
-import { listAccounts } from './unipile';
+import { deleteAccount, listAccounts } from './unipile';
 import {
   cancelCardCheckout,
   cancelPixAutomaticAuthorization,
@@ -196,8 +196,9 @@ export async function limparCheckoutsAbandonados(
 // Fim do periodo pago de quem cancelou (F2.37).
 //
 // Cancelar nao corta o acesso na hora: o cliente usa ate o fim do mes que ja
-// pagou (`access_until`). Passou disso, a conta PAUSA, nunca e apagada, mesma
-// regra da inadimplencia: se ele voltar a assinar, a conta volta com ele.
+// pagou (`access_until`). Passou disso, a conta PAUSA, como na inadimplencia:
+// se ele voltar a assinar em ate 30 dias, a conta volta com ele. Depois disso
+// ela sai e a vaga e liberada (liberarVagasDeCancelados, abaixo).
 //
 // Roda no mesmo cron de hora em hora. Sem `access_until` (nunca pagou) nao ha
 // periodo a respeitar, e esse caso ja e tratado pela faxina de checkouts.
@@ -255,6 +256,94 @@ export async function pausarAcessosVencidos(env: Env): Promise<number> {
     }
   }
   return pausados;
+}
+
+// ---------------------------------------------------------------------------
+// Vaga de quem cancelou (F2.52). A conta pausada continua existindo na origem,
+// que cobra por ela, e contando em seatsInUse e na reserva da Cakto: sem isto,
+// cada cancelamento prendia uma vaga para sempre.
+//
+// 30 dias depois do fim do periodo pago a conta sai da origem e do nosso
+// banco. Tenant, chaves e painel ficam: se ele voltar a assinar, conecta o
+// LinkedIn de novo.
+//
+// Apagar na origem nao tem volta, entao na duvida fica. Quem esta com o
+// pagamento de volta em aberto (`return_reserved_until`) nao e tocado, e a
+// assinatura e conferida de novo logo antes de apagar. Origem com erro mantem
+// a linha para a proxima hora; 404 = ja saiu, falta so o banco.
+// ---------------------------------------------------------------------------
+
+const CARENCIA_VAGA_MS = 30 * 24 * 60 * 60 * 1000;
+// O cron divide 50 subrequests entre os jobs, e cada vaga custa 3 (reconferir
+// a assinatura, origem, banco).
+const VAGAS_POR_RODADA = 2;
+
+interface ContaParadaRow {
+  id: string;
+  tenant_id: string;
+  unipile_account_id: string;
+}
+
+interface FimDeAssinaturaRow {
+  tenant_id: string;
+  return_reserved_until: string | null;
+}
+
+async function tenantsComVagaVencida(env: Env, tenants: string[]): Promise<Set<string>> {
+  const agora = Date.now();
+  const rows = await supabaseSelect<FimDeAssinaturaRow>(env, 'billing_subscriptions', {
+    tenant_id: `in.(${tenants.join(',')})`,
+    status: 'eq.canceled',
+    access_until: `lt.${new Date(agora - CARENCIA_VAGA_MS).toISOString()}`,
+    select: 'tenant_id,return_reserved_until',
+  });
+  return new Set(
+    rows
+      .filter((r) => !(Date.parse(r.return_reserved_until ?? '') > agora))
+      .map((r) => r.tenant_id),
+  );
+}
+
+export async function liberarVagasDeCancelados(env: Env): Promise<number> {
+  // Parte das contas paradas, como pausarAcessosVencidos parte das ativas: as
+  // assinaturas canceladas so crescem e seguem `canceled` depois de liberadas.
+  const paradas = await supabaseSelect<ContaParadaRow>(env, 'connected_accounts', {
+    provider: 'eq.linkedin',
+    status: 'in.(paused,disconnected)',
+    select: 'id,tenant_id,unipile_account_id',
+  });
+  const vencidas: ContaParadaRow[] = [];
+  for (let i = 0; i < paradas.length; i += LOTE_TENANTS) {
+    const lote = paradas.slice(i, i + LOTE_TENANTS);
+    const tenants = await tenantsComVagaVencida(env, [...new Set(lote.map((c) => c.tenant_id))]);
+    vencidas.push(...lote.filter((c) => tenants.has(c.tenant_id)));
+  }
+  // Ordem sorteada: conta que a origem recusa sempre nao pode ocupar a rodada
+  // de toda hora e travar a fila.
+  const rodada = vencidas
+    .map((conta) => ({ conta, sorte: Math.random() }))
+    .sort((a, b) => a.sorte - b.sorte)
+    .slice(0, VAGAS_POR_RODADA);
+
+  let liberadas = 0;
+  for (const { conta } of rodada) {
+    try {
+      if (!(await tenantsComVagaVencida(env, [conta.tenant_id])).has(conta.tenant_id)) {
+        continue;
+      }
+      const res = await deleteAccount(env, conta.unipile_account_id);
+      if (!res.ok && res.status !== 404) {
+        console.error(`vaga_origem_erro:${res.status} ${conta.tenant_id}`);
+        continue;
+      }
+      await supabaseDelete(env, 'connected_accounts', { id: `eq.${conta.id}` });
+      liberadas += 1;
+      console.log(`vaga_liberada: ${conta.tenant_id}`);
+    } catch (err) {
+      console.error(`vaga_erro: ${conta.tenant_id} ${err instanceof Error ? err.message : 'erro'}`);
+    }
+  }
+  return liberadas;
 }
 
 // ---------------------------------------------------------------------------

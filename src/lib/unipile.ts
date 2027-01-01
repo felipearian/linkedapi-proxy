@@ -157,6 +157,15 @@ export function getProfileViewers(
   });
 }
 
+// Apagar uma conta da conta-mestra. Nao tem volta: o cliente precisa entrar no
+// LinkedIn de novo. So a liberacao de vagas de quem cancelou usa (F2.52).
+//   DELETE /api/v1/accounts/{account_id}
+export function deleteAccount(env: Env, accountId: string): Promise<Response> {
+  return unipileFetch(env, `/accounts/${encodeURIComponent(accountId)}`, {
+    method: 'DELETE',
+  });
+}
+
 // Listar chats de uma conta.
 //   GET /api/v1/chats?account_id=...&limit=...&cursor=...
 // Filtramos SEMPRE pelo account_id do tenant (server-side): a conta-mestra tem

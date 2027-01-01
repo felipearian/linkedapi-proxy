@@ -27,6 +27,7 @@ import { mcp } from './routes/mcp';
 import { comContaSelecionavel } from './lib/openapiContas';
 import {
   conciliarContasSumidas,
+  liberarVagasDeCancelados,
   limparCheckoutsAbandonados,
   pausarAcessosVencidos,
 } from './lib/limpeza';
@@ -420,6 +421,12 @@ export default Object.assign(app, {
     ctx.waitUntil(
       pausarAcessosVencidos(env).catch((err: unknown) => {
         console.error(`acessos_vencidos_falhou: ${err instanceof Error ? err.message : 'erro'}`);
+      }),
+    );
+    // Cancelado ha 30 dias do fim do periodo pago: a vaga volta (F2.52).
+    ctx.waitUntil(
+      liberarVagasDeCancelados(env).catch((err: unknown) => {
+        console.error(`liberar_vagas_falhou: ${err instanceof Error ? err.message : 'erro'}`);
       }),
     );
     // Conta que sumiu na origem: o banco ainda diz "ativa" e a chave do

@@ -117,7 +117,8 @@ export async function supabaseRpcSelect<T>(
 // foi recusado). Regra do PRD: nada que ja teve vida util e deletado; para
 // esses casos o caminho e mudar o status. Excecao de configuracao: o webhook
 // que o proprio cliente remove (client_webhooks, F2.43), como antes a URL ia
-// para null.
+// para null. Excecao de vaga: a conta de LinkedIn de quem cancelou, 30 dias
+// depois do fim do periodo pago (connected_accounts, F2.52).
 export async function supabaseDelete(
   env: Env,
   table: string,

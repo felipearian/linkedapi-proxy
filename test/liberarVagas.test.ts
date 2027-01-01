@@ -117,6 +117,7 @@ describe('liberarVagasDeCancelados (F2.52)', () => {
     ['em atraso', { status: 'overdue' }, 'paused'],
     ['conta ainda ativa', {}, 'active'],
     ['pagamento de volta em aberto', { return_reserved_until: haDias(-0.01) }, 'paused'],
+    ['reserva de volta vencida ha 6 dias', { return_reserved_until: haDias(6) }, 'paused'],
   ] as const)('%s: nao apaga nada', async (_nome, assinatura, status) => {
     cliente('a', assinatura, status);
     expect(await liberarVagasDeCancelados(env)).toBe(0);
@@ -131,8 +132,8 @@ describe('liberarVagasDeCancelados (F2.52)', () => {
     expect(deleteAccount).not.toHaveBeenCalled();
   });
 
-  it('reserva de volta que ja venceu nao segura a vaga', async () => {
-    cliente('a', { return_reserved_until: haDias(1) });
+  it('reserva de volta vencida ha mais de 7 dias nao segura a vaga', async () => {
+    cliente('a', { return_reserved_until: haDias(8) });
     expect(await liberarVagasDeCancelados(env)).toBe(1);
   });
 

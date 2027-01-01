@@ -268,12 +268,16 @@ export async function pausarAcessosVencidos(env: Env): Promise<number> {
 // LinkedIn de novo.
 //
 // Apagar na origem nao tem volta, entao na duvida fica. Quem esta com o
-// pagamento de volta em aberto (`return_reserved_until`) nao e tocado, e a
+// pagamento de volta em aberto ou recente (`return_reserved_until`) fica, e a
 // assinatura e conferida de novo logo antes de apagar. Origem com erro mantem
 // a linha para a proxima hora; 404 = ja saiu, falta so o banco.
 // ---------------------------------------------------------------------------
 
 const CARENCIA_VAGA_MS = 30 * 24 * 60 * 60 * 1000;
+// A reserva de volta dura 1h, mas o link da Cakto segue pagavel depois dela, e
+// a Cakto nao reenvia evento que falhou: um pagante pode ficar `canceled` ate
+// alguem acertar na mao. Esta folga da tempo para isso.
+const FOLGA_RETORNO_MS = 7 * 24 * 60 * 60 * 1000;
 // O cron divide 50 subrequests entre os jobs, e cada vaga custa 3 (reconferir
 // a assinatura, origem, banco).
 const VAGAS_POR_RODADA = 2;
@@ -299,7 +303,7 @@ async function tenantsComVagaVencida(env: Env, tenants: string[]): Promise<Set<s
   });
   return new Set(
     rows
-      .filter((r) => !(Date.parse(r.return_reserved_until ?? '') > agora))
+      .filter((r) => !(Date.parse(r.return_reserved_until ?? '') > agora - FOLGA_RETORNO_MS))
       .map((r) => r.tenant_id),
   );
 }
